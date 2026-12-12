@@ -1,7 +1,9 @@
 // AutoDiAttributes SonarQube 解析・テスト実行用 Jenkins Declarative Pipeline
 // 実行要件:
-// - Linux ビルドエージェント（.NET 11 SDK と .NET 10 ランタイム、Git が PATH にあること）
-//   ※ テストは net10.0 / net11.0 のマルチターゲットのため、両方のランタイムが必要
+// - Linux ビルドエージェント（Git が PATH にあること）
+// - Jenkins の「.NET SDK Support」プラグインで、.NET 10 SDK のツールを名前 ".NET10" で登録済みであること
+//   （Manage Jenkins > Tools > .NET SDK installations）。dotnet はこのツールから PATH に追加される
+//   ※ .NET 10 SDK では net11.0 をビルドできないため、テストは net10.0 のみで実行する（-p:TestTargetFrameworks=net10.0）
 //   ※ SonarScanner の Java は SonarQube サーバーから自動取得される（エージェントへの Java インストールは不要）
 // - Jenkins の「SonarQube Scanner」プラグインでサーバー名 "SonarQube" (URL: https://sonarqube.home.internal) を登録済みであること
 //   ※ withSonarQubeEnv を使わず Secret text クレデンシャルのみで実行する場合は、ステージ内のコメント例に切り替えてください
@@ -29,6 +31,8 @@ pipeline {
     // dotnet CLI の初回実行メッセージ・テレメトリを抑止
     DOTNET_NOLOGO = 'true'
     DOTNET_CLI_TELEMETRY_OPTOUT = 'true'
+    // .NET 10 SDK で扱えない net11.0 をテストの対象から外す（全 dotnet コマンドに同じ値を渡す）
+    TEST_TFM_PROPERTY = '-p:TestTargetFrameworks=net10.0'
     // 内部証明書エラー (PKIX path building failed) が発生する場合は、トラストストアを指定してください（詳細は docs/sonarqube.md 参照）
     // SONAR_SCANNER_OPTS = '-Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStorePassword=changeit'
   }
@@ -43,6 +47,8 @@ pipeline {
     stage('SonarQube Analysis & Test') {
       steps {
         // Jenkins「システム設定 > SonarQube servers」の Name と一致させる
+        // Jenkins「Tools > .NET SDK installations」の Name と一致させる
+        withDotNet(sdk: '.NET10') {
         withSonarQubeEnv('SonarQube') {
           // ※ SonarQube プラグインの withSonarQubeEnv を使わない場合の代替例:
           // withCredentials([string(credentialsId: 'sonarqube-token', variable: 'SONAR_AUTH_TOKEN')]) {
@@ -60,9 +66,11 @@ pipeline {
               exit 1
             fi
 
+            dotnet --info
+
             # ローカルツール（dotnet-sonarscanner）と NuGet パッケージを復元
             dotnet tool restore
-            dotnet restore AutoDiAttributes.slnx
+            dotnet restore AutoDiAttributes.slnx "${TEST_TFM_PROPERTY}"
 
             # SonarScanner 開始（Community Build のため sonar.branch.name は指定しない）
             # sonar.qualitygate.wait=true により、end 実行時に Quality Gate 評価完了まで待機し Failed ならビルドを失敗させる
@@ -76,12 +84,13 @@ pipeline {
               '/d:sonar.qualitygate.timeout=300'
 
             # ソリューション全体のビルド（Release）
-            dotnet build AutoDiAttributes.slnx -c Release --no-restore
+            dotnet build AutoDiAttributes.slnx -c Release --no-restore "${TEST_TFM_PROPERTY}"
 
             # 単体テスト実行および TRX・OpenCover カバレッジ計測（TFM ごとに TRX が出力される）
             dotnet test AutoDiAttributes.Generator.Tests/AutoDiAttributes.Generator.Tests.csproj \
               -c Release \
               --no-build \
+              "${TEST_TFM_PROPERTY}" \
               --logger 'trx' \
               --collect 'XPlat Code Coverage;Format=opencover' \
               --results-directory ./TestResults
@@ -90,6 +99,7 @@ pipeline {
             dotnet tool run dotnet-sonarscanner end "/d:sonar.token=${TOKEN}"
           '''
           // }
+        }
         }
       }
     }

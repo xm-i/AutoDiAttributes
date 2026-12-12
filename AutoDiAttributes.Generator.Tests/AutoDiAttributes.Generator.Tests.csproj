@@ -1,7 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!--
+      既定では net10.0 / net11.0 の両方でテストする。
+      .NET 10 SDK しかない環境（Jenkins の withDotNet(sdk: '.NET10') など）では
+      -p:TestTargetFrameworks=net10.0 を指定して net11.0 を外す（指定しないと NETSDK1045 で復元に失敗する）
+    -->
+    <TestTargetFrameworks Condition="'$(TestTargetFrameworks)' == ''">net10.0;net11.0</TestTargetFrameworks>
+    <TargetFrameworks>$(TestTargetFrameworks)</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
