@@ -1,279 +1,357 @@
-using System.Collections.Immutable;
 using System.Reflection;
-using System.Text;
-using AutoDiAttributes;
+using System.Runtime.Loader;
+
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
-using Moq;
+
 using Shouldly;
-using Xunit;
 
 namespace AutoDiAttributes.Generator.Tests;
 
+/// <summary>
+/// <see cref="DIRegistrationGenerator"/> の生成結果を検証するテストです。
+/// </summary>
 public class DIRegistrationGeneratorTests {
+	/// <summary>
+	/// DI 登録行の先頭部分です。
+	/// </summary>
+	private const string Ext = GeneratorTestHelper.ExtensionsPrefix;
 
 	/// <summary>
-	/// ソースジェネレーターが正しくソースコードを生成することを検証します。
+	/// 成功するケースで、診断・コンパイルエラーがなく、期待する登録行だけが生成されることを確認します。
 	/// </summary>
-	[Fact]
-	public void Generator_ShouldGenerateSource_WhenAttributeIsPresent() {
-		// Arrange
-		var source = """
-			using AutoDiAttributes;
-
-			namespace TestNamespace
-			{
-				public interface ITestService {}
-
-				[Inject(InjectServiceLifetime.Singleton, typeof(ITestService))]
-				public class TestService : ITestService {}
-			}
-			""";
-
-		var compilation = CreateCompilation(source);
-		var generator = new DIRegistrationGenerator();
-		GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-
-		// Act
-		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
-
-		// Assert
-		diagnostics.ShouldBeEmpty();
-		var runResult = driver.GetRunResult();
-		runResult.GeneratedTrees.Length.ShouldBe(1);
-
-		var generatedCode = runResult.GeneratedTrees[0].GetText().ToString();
-		generatedCode.ShouldContain("namespace TestAssembly;");
-		generatedCode.ShouldContain("public static class DIRegistration");
+	/// <param name="result">実行結果。</param>
+	/// <param name="expectedLines">期待する登録行（順序どおり）。</param>
+	private static void ShouldSucceedWith(GeneratorResult result, params string[] expectedLines) {
+		result.GeneratorDiagnostics.ShouldBeEmpty();
+		result.CompilationErrors.ShouldBeEmpty();
+		result.RegistrationLines.ShouldBe(expectedLines);
 	}
 
 	/// <summary>
-	/// ライフタイムが指定されない場合、Transientとして登録されることを検証します。
+	/// サービス型を指定した場合、そのサービス型で登録されることを検証します。
 	/// </summary>
 	[Fact]
-	public void Generator_ShouldFallbackToTransient_WhenLifetimeIsInvalid() {
-		// Arrange
-		var source = """
+	public void Generator_ShouldRegisterWithServiceType_WhenServiceTypeIsSpecified() {
+		var result = GeneratorTestHelper.Run("""
 			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface ITestService {}
+			[Inject(InjectServiceLifetime.Singleton, typeof(ITestService))]
+			public class TestService : ITestService {}
+			""");
 
-			namespace TestNamespace
-			{
-				public interface ITestService {}
-
-				[Inject((InjectServiceLifetime)99, typeof(ITestService))]
-				public class TestService : ITestService {}
-			}
-			""";
-
-		var compilation = CreateCompilation(source);
-		var generator = new DIRegistrationGenerator();
-		GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-
-		// Act
-		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
-
-		// Assert
-		diagnostics.ShouldBeEmpty();
-		var runResult = driver.GetRunResult();
-		runResult.GeneratedTrees.Length.ShouldBe(1);
-
-		var generatedCode = runResult.GeneratedTrees[0].GetText().ToString();
-		generatedCode.ShouldNotContain("services.AddTransient");
-		generatedCode.ShouldNotContain("services.AddScoped");
-		generatedCode.ShouldNotContain("services.AddSingleton");
+		ShouldSucceedWith(result, $"{Ext}AddSingleton<global::TestNamespace.ITestService, global::TestNamespace.TestService>(services);");
 	}
 
 	/// <summary>
-	/// サービス型が指定されない場合、実装型がサービス型として登録されることを検証します。
+	/// サービス型を省略した場合、実装型自身がサービス型として登録されることを検証します。
 	/// </summary>
 	[Fact]
 	public void Generator_ShouldUseImplementationTypeAsServiceType_WhenServiceTypeIsOmitted() {
-		// Arrange
-		var source = """
+		var result = GeneratorTestHelper.Run("""
 			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)]
+			public class TestService {}
+			""");
 
-			namespace TestNamespace
-			{
-				[Inject(InjectServiceLifetime.Scoped)]
-				public class TestService {}
-			}
-			""";
-
-		var compilation = CreateCompilation(source);
-		var generator = new DIRegistrationGenerator();
-		GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-
-		// Act
-		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
-
-		// Assert
-		diagnostics.ShouldBeEmpty();
-		var runResult = driver.GetRunResult();
-		runResult.GeneratedTrees.Length.ShouldBe(1);
-
-		var generatedCode = runResult.GeneratedTrees[0].GetText().ToString();
-		generatedCode.ShouldContain("namespace TestAssembly;");
+		ShouldSucceedWith(result, $"{Ext}AddScoped<global::TestNamespace.TestService, global::TestNamespace.TestService>(services);");
 	}
 
 	/// <summary>
-	/// 属性が存在しない場合、何も生成されない（あるいは空の登録メソッドが生成される）ことを検証します。
+	/// 基底クラスをサービス型に指定できることを検証します。
 	/// </summary>
 	[Fact]
-	public void Generator_ShouldNotGenerateRegistrations_WhenAttributeIsAbsent() {
-		// Arrange
-		var source = """
-			namespace TestNamespace
-			{
-				public class TestService {}
-			}
-			""";
+	public void Generator_ShouldRegister_WhenServiceTypeIsBaseClass() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public abstract class ServiceBase {}
+			[Inject(InjectServiceLifetime.Transient, typeof(ServiceBase))]
+			public class TestService : ServiceBase {}
+			""");
 
-		var compilation = CreateCompilation(source);
-		var generator = new DIRegistrationGenerator();
-		GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-
-		// Act
-		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
-
-		// Assert
-		diagnostics.ShouldBeEmpty();
-		var runResult = driver.GetRunResult();
-		runResult.GeneratedTrees.Length.ShouldBe(1);
-
-		var generatedCode = runResult.GeneratedTrees[0].GetText().ToString();
-		generatedCode.ShouldNotContain("services.Add");
+		ShouldSucceedWith(result, $"{Ext}AddTransient<global::TestNamespace.ServiceBase, global::TestNamespace.TestService>(services);");
 	}
 
 	/// <summary>
-	/// 属性の指定方法にかかわらず、正しく処理されることを検証します。
+	/// 生成されるクラス・メソッドの形（ヘッダー・名前空間・戻り値）を検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldEmitExpectedShape() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)]
+			public class TestService {}
+			""");
+
+		result.CompilationErrors.ShouldBeEmpty();
+		var code = result.GeneratedCode.ShouldNotBeNull();
+		code.ShouldStartWith("// <auto-generated/>\n");
+		code.ShouldContain("namespace TestAssembly\n{");
+		code.ShouldContain("public static class DIRegistration");
+		code.ShouldContain("public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddGeneratedServices(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)");
+		code.ShouldContain("return services;");
+	}
+
+	/// <summary>
+	/// 属性が存在しない場合、登録のない空のメソッドが生成され、コンパイルできることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldGenerateEmptyMethod_WhenAttributeIsAbsent() {
+		var result = GeneratorTestHelper.Run("""
+			namespace TestNamespace;
+			public class TestService {}
+			""");
+
+		ShouldSucceedWith(result);
+		result.GeneratedCode.ShouldNotBeNull().ShouldContain("return services;");
+	}
+
+	/// <summary>
+	/// 属性の記述方法（短縮名・完全名・名前空間付き・global 付き・エイリアス）にかかわらず検出されることを検証します。
 	/// </summary>
 	[Fact]
 	public void Generator_ShouldHandleAllAttributeNamingPatterns() {
-		// Arrange
-		var source = """
+		var result = GeneratorTestHelper.Run("""
 			using AutoDiAttributes;
+			using Reg = AutoDiAttributes.InjectAttribute;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Singleton)] public class Service1 {}
+			[InjectAttribute(InjectServiceLifetime.Singleton)] public class Service2 {}
+			[AutoDiAttributes.Inject(InjectServiceLifetime.Singleton)] public class Service3 {}
+			[AutoDiAttributes.InjectAttribute(InjectServiceLifetime.Singleton)] public class Service4 {}
+			[global::AutoDiAttributes.Inject(InjectServiceLifetime.Singleton)] public class Service5 {}
+			[global::AutoDiAttributes.InjectAttribute(InjectServiceLifetime.Singleton)] public class Service6 {}
+			[Reg(InjectServiceLifetime.Singleton)] public class Service7 {}
+			""");
 
-			namespace TestNamespace
-			{
-				[Inject(InjectServiceLifetime.Singleton)]
-				public class Service1 {}
-
-				[InjectAttribute(InjectServiceLifetime.Singleton)]
-				public class Service2 {}
-
-				[AutoDiAttributes.Inject(InjectServiceLifetime.Singleton)]
-				public class Service3 {}
-
-				[AutoDiAttributes.InjectAttribute(InjectServiceLifetime.Singleton)]
-				public class Service4 {}
-
-				[global::AutoDiAttributes.Inject(InjectServiceLifetime.Singleton)]
-				public class Service5 {}
-
-				[global::AutoDiAttributes.InjectAttribute(InjectServiceLifetime.Singleton)]
-				public class Service6 {}
-			}
-			""";
-
-		var compilation = CreateCompilation(source);
-		var generator = new DIRegistrationGenerator();
-		GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-
-		// Act
-		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
-
-		// Assert
-		diagnostics.ShouldBeEmpty();
-		var runResult = driver.GetRunResult();
-		runResult.GeneratedTrees.Length.ShouldBe(1);
-
-		var generatedCode = runResult.GeneratedTrees[0].GetText().ToString();
-		generatedCode.ShouldContain("Service1");
-		generatedCode.ShouldContain("Service2");
-		generatedCode.ShouldContain("Service3");
-		generatedCode.ShouldContain("Service4");
-		generatedCode.ShouldContain("Service5");
-		generatedCode.ShouldContain("Service6");
+		ShouldSucceedWith(result, [.. Enumerable.Range(1, 7).Select(i => $"{Ext}AddSingleton<global::TestNamespace.Service{i}, global::TestNamespace.Service{i}>(services);")]);
 	}
 
 	/// <summary>
-	/// 1つのクラスに複数の属性が指定された場合、インターフェースと実装型の両方の登録が正しく生成されることを検証します。
+	/// 別の名前空間にある同名の属性は検出しないことを検証します。
 	/// </summary>
 	[Fact]
-	public void Generator_ShouldGenerateRegistrationsForBothInterfaceAndImplementation_WhenBothAttributesArePresent() {
-		// Arrange
-		var source = """
-			using AutoDiAttributes;
-
-			namespace TestNamespace
-			{
+	public void Generator_ShouldIgnoreAttributeWithSameNameInOtherNamespace() {
+		var result = GeneratorTestHelper.Run("""
+			using System;
+			namespace Other { public class InjectAttribute : Attribute { public InjectAttribute(int lifetime, Type serviceType) {} } }
+			namespace TestNamespace {
+				using Other;
 				public interface ITestService {}
-
-				[Inject(InjectServiceLifetime.Singleton, typeof(ITestService))]
-				[Inject(InjectServiceLifetime.Transient)]
-				public class TestService : ITestService {}
+				[Inject(2, typeof(ITestService))]
+				public class TestService {}
 			}
-			""";
+			""");
 
-		var compilation = CreateCompilation(source);
-		var generator = new DIRegistrationGenerator();
-		GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
-
-		// Act
-		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
-
-		// Assert
-		diagnostics.ShouldBeEmpty();
-		var runResult = driver.GetRunResult();
-		var generatedCode = runResult.GeneratedTrees[0].GetText().ToString();
-
-		// 生成されたコードに期待される登録が含まれていることを確認
-		generatedCode.ShouldContain("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<global::TestNamespace.ITestService, global::TestNamespace.TestService>(services);");
-		generatedCode.ShouldContain("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddTransient<global::TestNamespace.TestService, global::TestNamespace.TestService>(services);");
+		ShouldSucceedWith(result);
 	}
 
-	private static Compilation CreateCompilation(string source) {
-		var syntaxTree = CSharpSyntaxTree.ParseText(source);
-		var attributeSource = """
-			using System;
+	/// <summary>
+	/// record クラスにも属性を付与できることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldRegisterRecordClass() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Singleton)] public record Settings;
+			[Inject(InjectServiceLifetime.Singleton)] public record class Options;
+			""");
 
-			namespace AutoDiAttributes;
+		ShouldSucceedWith(
+			result,
+			$"{Ext}AddSingleton<global::TestNamespace.Settings, global::TestNamespace.Settings>(services);",
+			$"{Ext}AddSingleton<global::TestNamespace.Options, global::TestNamespace.Options>(services);");
+	}
 
-			[AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
-			public sealed class InjectAttribute : Attribute {
-				public InjectServiceLifetime Lifetime { get; }
-				public Type? ServiceType { get; }
+	/// <summary>
+	/// 1 つのクラスに複数の属性を指定した場合、それぞれの登録が記述順に生成されることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldGenerateRegistrationsForEachAttribute_WhenMultipleAttributesArePresent() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface ITestService {}
+			[Inject(InjectServiceLifetime.Singleton, typeof(ITestService))]
+			[Inject(InjectServiceLifetime.Transient)]
+			public class TestService : ITestService {}
+			""");
 
-				public InjectAttribute(InjectServiceLifetime lifetime) {
-					this.Lifetime = lifetime;
-				}
+		ShouldSucceedWith(
+			result,
+			$"{Ext}AddSingleton<global::TestNamespace.ITestService, global::TestNamespace.TestService>(services);",
+			$"{Ext}AddTransient<global::TestNamespace.TestService, global::TestNamespace.TestService>(services);");
+	}
 
-				public InjectAttribute(InjectServiceLifetime lifetime, Type serviceType) {
-					this.Lifetime = lifetime;
-					this.ServiceType = serviceType;
-				}
-			}
+	/// <summary>
+	/// partial クラスの別々の宣言に付与した属性が、重複なくすべて登録されることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldRegisterEachAttribute_WhenDeclaredOnPartialParts() {
+		var result = GeneratorTestHelper.Run(
+			"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IA {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(IA))]
+			public partial class TestService : IA {}
+			""",
+			additionalSources: """
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IB {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(IB))]
+			public partial class TestService : IB {}
+			""");
 
-			public enum InjectServiceLifetime {
-				Transient = 0,
-				Scoped = 1,
-				Singleton = 2
-			}
-			""";
-		var attributeTree = CSharpSyntaxTree.ParseText(attributeSource);
+		ShouldSucceedWith(
+			result,
+			$"{Ext}AddScoped<global::TestNamespace.IA, global::TestNamespace.TestService>(services);",
+			$"{Ext}AddScoped<global::TestNamespace.IB, global::TestNamespace.TestService>(services);");
+	}
 
-		var references = new[] {
-			MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-			MetadataReference.CreateFromFile(typeof(Attribute).Assembly.Location),
-			MetadataReference.CreateFromFile(AppDomain.CurrentDomain.GetAssemblies().Single(a => a.GetName().Name == "System.Runtime").Location)
-		};
+	/// <summary>
+	/// internal クラス・internal なネストクラスを登録できることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldRegisterInternalAndNestedTypes() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)] internal class InternalService {}
+			public class Outer { [Inject(InjectServiceLifetime.Scoped)] internal class Inner {} }
+			""");
 
-		return CSharpCompilation.Create(
-			"TestAssembly",
-			new[] { syntaxTree, attributeTree },
-			references,
-			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
-		);
+		ShouldSucceedWith(
+			result,
+			$"{Ext}AddScoped<global::TestNamespace.InternalService, global::TestNamespace.InternalService>(services);",
+			$"{Ext}AddScoped<global::TestNamespace.Outer.Inner, global::TestNamespace.Outer.Inner>(services);");
+	}
+
+	/// <summary>
+	/// 閉じたジェネリック型をサービス型に指定できることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldRegister_WhenServiceTypeIsClosedGeneric() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IRepository<T> {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<int>))]
+			public class IntRepository : IRepository<int> {}
+			""");
+
+		ShouldSucceedWith(result, $"{Ext}AddScoped<global::TestNamespace.IRepository<int>, global::TestNamespace.IntRepository>(services);");
+	}
+
+	/// <summary>
+	/// オープンジェネリックの実装型が typeof を使った形で登録されることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldRegisterOpenGeneric() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IRepository<T> {}
+			public interface IMap<TKey, TValue> {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<>))]
+			public class Repository<T> : IRepository<T> {}
+			[Inject(InjectServiceLifetime.Singleton)]
+			public class Cache<T> {}
+			[Inject(InjectServiceLifetime.Transient, typeof(IMap<,>))]
+			public class Map<TKey, TValue> : IMap<TKey, TValue> {}
+			""");
+
+		ShouldSucceedWith(
+			result,
+			$"{Ext}AddScoped(services, typeof(global::TestNamespace.IRepository<>), typeof(global::TestNamespace.Repository<>));",
+			$"{Ext}AddSingleton(services, typeof(global::TestNamespace.Cache<>), typeof(global::TestNamespace.Cache<>));",
+			$"{Ext}AddTransient(services, typeof(global::TestNamespace.IMap<,>), typeof(global::TestNamespace.Map<,>));");
+	}
+
+	/// <summary>
+	/// アセンブリ名にキーワードや数字始まりのセグメントを含んでも、コンパイル可能な名前空間が生成されることを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldGenerateValidNamespace_WhenAssemblyNameContainsKeywordOrDigit() {
+		var result = GeneratorTestHelper.Run(
+			"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)] public class TestService {}
+			""",
+			assemblyName: "My.class.1App");
+
+		result.CompilationErrors.ShouldBeEmpty();
+		result.GeneratedCode.ShouldNotBeNull().ShouldContain("namespace My.@class._App\n");
+	}
+
+	/// <summary>
+	/// 生成コードが実際の DI コンテナで正しいライフタイムで解決できることを検証します。
+	/// </summary>
+	[Fact]
+	public void GeneratedCode_ShouldResolveServicesFromContainer() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IRepository<T> {}
+			[Inject(InjectServiceLifetime.Singleton, typeof(IRepository<>))]
+			public class Repository<T> : IRepository<T> {}
+			public interface IClock {}
+			[Inject(InjectServiceLifetime.Transient, typeof(IClock))]
+			public class Clock : IClock {}
+			""");
+		result.CompilationErrors.ShouldBeEmpty();
+
+		using var stream = new MemoryStream();
+		result.OutputCompilation.Emit(stream).Success.ShouldBeTrue();
+		stream.Position = 0;
+		var context = new AssemblyLoadContext(nameof(GeneratedCode_ShouldResolveServicesFromContainer), isCollectible: true);
+		try {
+			var assembly = context.LoadFromStream(stream);
+			var services = new ServiceCollection();
+			var returned = assembly.GetType("TestAssembly.DIRegistration")!
+				.GetMethod("AddGeneratedServices", BindingFlags.Public | BindingFlags.Static)!
+				.Invoke(null, [services]);
+			returned.ShouldBeSameAs(services);
+
+			using var provider = services.BuildServiceProvider();
+			var repositoryType = assembly.GetType("TestNamespace.IRepository`1")!.MakeGenericType(typeof(int));
+			provider.GetRequiredService(repositoryType).ShouldBeSameAs(provider.GetRequiredService(repositoryType));
+			var clockType = assembly.GetType("TestNamespace.IClock")!;
+			provider.GetRequiredService(clockType).ShouldNotBeSameAs(provider.GetRequiredService(clockType));
+		} finally {
+			context.Unload();
+		}
+	}
+
+	/// <summary>
+	/// 属性と無関係な編集では、生成コードの出力が再実行されないことを検証します。
+	/// </summary>
+	[Fact]
+	public void Generator_ShouldCacheOutput_WhenUnrelatedCodeChanges() {
+		var result = GeneratorTestHelper.Run(
+			"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)] public class TestService {}
+			""",
+			additionalSources: "namespace TestNamespace; public class Other { public void M() {} }");
+
+		var otherTree = result.InputCompilation.SyntaxTrees.ElementAt(1);
+		var edited = result.InputCompilation.ReplaceSyntaxTree(
+			otherTree,
+			CSharpSyntaxTree.ParseText("namespace TestNamespace; public class Other { public void M() { var x = 1; } }", path: otherTree.FilePath));
+
+		var rerun = result.Driver.RunGenerators(edited).GetRunResult().Results.Single();
+		var outputReasons = rerun.TrackedOutputSteps.SelectMany(s => s.Value).SelectMany(s => s.Outputs).Select(o => o.Reason).ToList();
+		outputReasons.ShouldNotBeEmpty();
+		outputReasons.ShouldAllBe(reason => reason == IncrementalStepRunReason.Cached || reason == IncrementalStepRunReason.Unchanged);
 	}
 }

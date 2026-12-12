@@ -2,9 +2,8 @@ name: Test
 
 on:
   push:
-    branches: ['**']
+    branches: [master]
   pull_request:
-    branches: ['**']
 
 jobs:
   test:
@@ -16,7 +15,10 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '11.0.x'
+          # テストは net10.0 / net11.0 の両方で実行する
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Restore
         run: dotnet restore
@@ -26,3 +28,22 @@ jobs:
 
       - name: Test
         run: dotnet test --no-build --configuration Release --verbosity normal
+
+  # パッケージを .NET 10 SDK の利用側から参照し、ジェネレーターが読み込まれて動作することを確認する
+  # （参照する Roslyn を上げすぎると CS9057 でジェネレーターが読み込まれなくなるため）
+  consumer-net10:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pack
+        run: dotnet pack AutoDiAttributes --configuration Release --output artifacts
+
+      - name: Build and run consumer sample
+        run: dotnet run --project samples/ConsumerSample --configuration Release

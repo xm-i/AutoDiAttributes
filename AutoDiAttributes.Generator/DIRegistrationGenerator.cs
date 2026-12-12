@@ -2,113 +2,130 @@ using System.Collections.Immutable;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace AutoDiAttributes.Generator;
 
-[Generator]
+/// <summary>
+/// <c>AutoDiAttributes.InjectAttribute</c> が付与されたクラスを
+/// <c>IServiceCollection</c> へ登録する拡張メソッドを生成する Incremental Generator です。
+/// </summary>
+[Generator(LanguageNames.CSharp)]
 public sealed class DIRegistrationGenerator : IIncrementalGenerator {
-	private enum InjectServiceLifetime {
-		Transient = 0,
-		Scoped = 1,
-		Singleton = 2
-	}
+	/// <summary>
+	/// 検出対象の属性のメタデータ名です。
+	/// </summary>
+	private const string InjectAttributeMetadataName = "AutoDiAttributes.InjectAttribute";
 
+	/// <summary>
+	/// 生成コードが依存する <c>IServiceCollection</c> のメタデータ名です。
+	/// </summary>
+	private const string ServiceCollectionMetadataName = "Microsoft.Extensions.DependencyInjection.IServiceCollection";
+
+	/// <summary>
+	/// 生成コードに付与する <c>GeneratedCode</c> 属性のバージョン文字列です。
+	/// </summary>
+	private static readonly string GeneratorVersion = typeof(DIRegistrationGenerator).Assembly.GetName().Version?.ToString() ?? "1.0.0.0";
+
+	/// <summary>
+	/// パイプラインを構築します。
+	/// </summary>
+	/// <param name="context">初期化コンテキスト。</param>
 	public void Initialize(IncrementalGeneratorInitializationContext context) {
-		var registrations = context.SyntaxProvider
-			.CreateSyntaxProvider(
-				predicate: static (node, _) => node is AttributeSyntax attribute &&
-					attribute.Name.ToString() is
-						"Inject" or
-						"InjectAttribute" or
-						"AutoDiAttributes.Inject" or
-						"AutoDiAttributes.InjectAttribute" or
-						"global::AutoDiAttributes.Inject" or
-						"global::AutoDiAttributes.InjectAttribute",
-				transform: static (ctx, _) => GetRegistration(ctx))
-			.Where(static r => r is { });
+		// シンボルで属性を判定するため、同名の別属性は除外され、エイリアスでの記述も検出できる
+		var analysisResults = context.SyntaxProvider
+			.ForAttributeWithMetadataName(
+				InjectAttributeMetadataName,
+				predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: not (int)SyntaxKind.StructKeyword },
+				transform: static (ctx, ct) => InjectTargetAnalyzer.Analyze((INamedTypeSymbol)ctx.TargetSymbol, ctx.Attributes, ct));
 
-		var collected = registrations.Collect();
+		var diagnostics = analysisResults.SelectMany(static (result, _) => result.Diagnostics);
+		context.RegisterSourceOutput(diagnostics, static (spc, diagnostic) => spc.ReportDiagnostic(diagnostic.ToDiagnostic()));
 
-		var compilationAndCollected = context.CompilationProvider.Combine(collected);
+		var registrations = analysisResults
+			.SelectMany(static (result, _) => result.Registrations)
+			.Collect()
+			.Select(static (array, _) => new EquatableArray<ServiceRegistration>(array));
 
-		context.RegisterSourceOutput(compilationAndCollected, static (spc, data) => EmitSource(spc, data.Left, data.Right));
+		// Compilation 全体を Combine すると、どんな編集でも出力が再実行されるため、必要な値だけに絞る
+		var target = context.CompilationProvider.Select(static (compilation, _) => new GenerationTarget(
+			compilation.AssemblyName,
+			compilation.GetTypeByMetadataName(ServiceCollectionMetadataName) is not null));
+
+		context.RegisterSourceOutput(registrations.Combine(target), static (spc, data) => Emit(spc, data.Left, data.Right));
 	}
 
-	private static ServiceRegistration? GetRegistration(GeneratorSyntaxContext ctx) {
-		var attributeSyntax = (AttributeSyntax)ctx.Node;
-		if (attributeSyntax.Parent?.Parent is not ClassDeclarationSyntax cds) {
-			return null;
-		}
-
-		if (ctx.SemanticModel.GetDeclaredSymbol(cds) is not INamedTypeSymbol symbol) {
-			return null;
-		}
-
-		var implTypeName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-
-		foreach (var attr in symbol.GetAttributes()) {
-			if (attr.ApplicationSyntaxReference?.GetSyntax() == attributeSyntax) {
-				// ServiceType
-				var serviceTypeArg = attr.ConstructorArguments.Length > 1 ? attr.ConstructorArguments[1].Value as INamedTypeSymbol : null;
-				var serviceTypeName = serviceTypeArg != null ? serviceTypeArg.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : implTypeName;
-
-				// Lifetime
-				var lifetime = attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Value is int raw ? (InjectServiceLifetime)raw : InjectServiceLifetime.Transient;
-
-				return new(serviceTypeName, implTypeName, lifetime);
+	/// <summary>
+	/// DI 登録コードを出力します。
+	/// </summary>
+	/// <param name="context">出力コンテキスト。</param>
+	/// <param name="registrations">DI 登録の一覧。</param>
+	/// <param name="target">出力先アセンブリの情報。</param>
+	private static void Emit(SourceProductionContext context, EquatableArray<ServiceRegistration> registrations, GenerationTarget target) {
+		if (!target.HasServiceCollection) {
+			// DI.Abstractions がないと生成コードがコンパイルできないため出力しない。属性が使われている場合だけ知らせる
+			if (registrations.Length > 0) {
+				context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.DependencyInjectionNotReferenced, Location.None));
 			}
+			return;
 		}
-		return null;
+
+		context.AddSource("DIRegistration.g.cs", BuildSource(NamespaceSanitizer.SanitizeNamespace(target.AssemblyName), registrations));
 	}
 
-	private static void EmitSource(SourceProductionContext context, Compilation compilation, ImmutableArray<ServiceRegistration?> registrations) {
-		var linesBuilder = new StringBuilder();
+	/// <summary>
+	/// 生成コードの文字列を組み立てます。
+	/// </summary>
+	/// <param name="ns">出力先の名前空間。</param>
+	/// <param name="registrations">DI 登録の一覧。</param>
+	/// <returns>生成コード。</returns>
+	internal static string BuildSource(string ns, EquatableArray<ServiceRegistration> registrations) {
+		const string Extensions = "global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions";
+		var sb = new StringBuilder();
+		sb.Append("// <auto-generated/>\n")
+			.Append("namespace ").Append(ns).Append('\n')
+			.Append("{\n")
+			.Append("    /// <summary>\n")
+			.Append("    /// AutoDiAttributes が生成した DI 登録用の拡張メソッドを提供します。\n")
+			.Append("    /// </summary>\n")
+			.Append("    [global::System.CodeDom.Compiler.GeneratedCode(\"AutoDiAttributes.Generator\", \"").Append(GeneratorVersion).Append("\")]\n")
+			.Append("    public static class DIRegistration\n")
+			.Append("    {\n")
+			.Append("        /// <summary>\n")
+			.Append("        /// InjectAttribute が付与されたクラスを登録します。\n")
+			.Append("        /// </summary>\n")
+			.Append("        /// <param name=\"services\">登録先のサービスコレクション。</param>\n")
+			.Append("        /// <returns>メソッドチェーン用に <paramref name=\"services\"/> を返します。</returns>\n")
+			.Append("        public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddGeneratedServices(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)\n")
+			.Append("        {\n");
+
 		foreach (var reg in registrations) {
-			if (reg is null) {
-				continue;
-			}
-
-			switch (reg.Lifetime) {
-				case InjectServiceLifetime.Transient:
-					linesBuilder.Append("\t\tglobal::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddTransient<")
-								.Append(reg.ServiceType)
-								.Append(", ")
-								.Append(reg.ImplType)
-								.Append(">(services);\n");
-					break;
-				case InjectServiceLifetime.Scoped:
-					linesBuilder.Append("\t\tglobal::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<")
-								.Append(reg.ServiceType)
-								.Append(", ")
-								.Append(reg.ImplType)
-								.Append(">(services);\n");
-					break;
-				case InjectServiceLifetime.Singleton:
-					linesBuilder.Append("\t\tglobal::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<")
-								.Append(reg.ServiceType)
-								.Append(", ")
-								.Append(reg.ImplType)
-								.Append(">(services);\n");
-					break;
+			var method = reg.Lifetime switch {
+				Lifetime.Scoped => "AddScoped",
+				Lifetime.Singleton => "AddSingleton",
+				_ => "AddTransient"
+			};
+			sb.Append("            ").Append(Extensions).Append('.').Append(method);
+			if (reg.IsOpenGeneric) {
+				// オープンジェネリックは型引数に書けないため typeof で渡す
+				sb.Append("(services, typeof(").Append(reg.ServiceType).Append("), typeof(").Append(reg.ImplType).Append("));\n");
+			} else {
+				sb.Append('<').Append(reg.ServiceType).Append(", ").Append(reg.ImplType).Append(">(services);\n");
 			}
 		}
 
-		var assemblyName = compilation.AssemblyName;
-		var ns = NamespaceSanitizer.SanitizeNamespace(assemblyName);
-
-		var lines = linesBuilder.ToString();
-
-		var source = $$"""
-			namespace {{ns}};
-			public static class DIRegistration
-			{
-			    public static void AddGeneratedServices(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
-			    {
-			{{lines}}    }
-			}
-			""";
-		context.AddSource("DIRegistration.g.cs", source);
+		sb.Append("            return services;\n")
+			.Append("        }\n")
+			.Append("    }\n")
+			.Append("}\n");
+		return sb.ToString();
 	}
-	private sealed record ServiceRegistration(string ServiceType, string ImplType, InjectServiceLifetime Lifetime);
+
+	/// <summary>
+	/// 出力先アセンブリについて、生成に必要な情報だけを保持します。
+	/// </summary>
+	/// <param name="AssemblyName">アセンブリ名。</param>
+	/// <param name="HasServiceCollection"><c>IServiceCollection</c> が参照可能かどうか。</param>
+	private readonly record struct GenerationTarget(string? AssemblyName, bool HasServiceCollection);
 }

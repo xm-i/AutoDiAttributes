@@ -1,9 +1,31 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
+
+  <!-- パッケージ情報 -->
+  <PropertyGroup>
+    <PackageId>AutoDiAttributes</PackageId>
+    <Authors>xm-i</Authors>
+    <Description>InjectAttribute を付与したクラスを IServiceCollection へ自動登録する C# Source Generator です。</Description>
+    <PackageTags>dependency-injection;source-generator;roslyn</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/xm-i/AutoDiAttributes</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
+  <!-- ジェネレーターをビルドし、アナライザーとしてパッケージに同梱する（利用者は本パッケージ 1 つを参照するだけで済む） -->
+  <ItemGroup>
+    <ProjectReference Include="..\AutoDiAttributes.Generator\AutoDiAttributes.Generator.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\AutoDiAttributes.Generator\bin\$(Configuration)\netstandard2.0\AutoDiAttributes.Generator.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
 
 </Project>
