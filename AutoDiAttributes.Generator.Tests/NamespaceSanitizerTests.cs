@@ -1,6 +1,16 @@
+using Shouldly;
+
 namespace AutoDiAttributes.Generator.Tests;
 
+/// <summary>
+/// <see cref="NamespaceSanitizer"/> のテストです。
+/// </summary>
 public class NamespaceSanitizerTests {
+	/// <summary>
+	/// アセンブリ名が名前空間として有効な文字列に変換されることを検証します。
+	/// </summary>
+	/// <param name="input">アセンブリ名。</param>
+	/// <param name="expected">期待する名前空間。</param>
 	[Theory]
 	[InlineData(null, "GeneratedDI")]
 	[InlineData("", "GeneratedDI")]
@@ -19,6 +29,6 @@ public class NamespaceSanitizerTests {
 		var result = NamespaceSanitizer.SanitizeNamespace(input);
 
 		// Assert
-		Assert.Equal(expected, result);
+		result.ShouldBe(expected);
 	}
 }
