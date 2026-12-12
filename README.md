@@ -19,7 +19,8 @@
 ```
 AutoDiAttributes/                  … 属性・列挙型を定義するライブラリ (netstandard2.0)。パッケージ化するとジェネレーターも同梱される
 AutoDiAttributes.Generator/        … Incremental Source Generator (netstandard2.0)
-AutoDiAttributes.Generator.Tests/  … テスト (xUnit + Shouldly, net11.0)
+AutoDiAttributes.Generator.Tests/  … テスト (xUnit + Shouldly, net10.0 / net11.0)
+samples/ConsumerSample/            … パッケージを利用側と同じ形で参照する動作確認用サンプル (net10.0)
 ```
 
 ### 動作要件
@@ -217,6 +218,13 @@ using Reg = AutoDiAttributes.InjectAttribute;
 
 ```bash
 dotnet test
+```
+
+パッケージを .NET 10 の利用側から参照した場合の動作確認:
+
+```bash
+dotnet pack AutoDiAttributes -c Release -o artifacts
+dotnet run --project samples/ConsumerSample -c Release
 ```
 
 テストフレームワークには **xUnit** を、アサーションには **Shouldly** を使用しています。
