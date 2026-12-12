@@ -24,6 +24,11 @@ public class NamespaceSanitizerTests {
 	[InlineData("_Namespace", "_Namespace")]
 	[InlineData("My Namespace", "My_Namespace")]
 	[InlineData("My#Namespace", "My_Namespace")]
+	[InlineData("My.1App", "My._App")]
+	[InlineData("My.class", "My.@class")]
+	[InlineData("class", "@class")]
+	[InlineData("namespace.My.int", "@namespace.My.@int")]
+	[InlineData("My.var", "My.var")]
 	public void SanitizeNamespace_ShouldReturnExpectedResult(string? input, string expected) {
 		// Act
 		var result = NamespaceSanitizer.SanitizeNamespace(input);
