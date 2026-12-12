@@ -4,6 +4,8 @@
     <File Path=".gitattributes" />
     <File Path=".gitignore" />
     <File Path="Directory.Build.props" />
+    <File Path="Jenkinsfile" />
+    <File Path="SonarQube.Analysis.xml" />
   </Folder>
   <Project Path="AutoDiAttributes.Generator.Tests/AutoDiAttributes.Generator.Tests.csproj" />
   <Project Path="AutoDiAttributes.Generator/AutoDiAttributes.Generator.csproj" />
