@@ -29,8 +29,9 @@ AutoDiAttributes における SonarQube (`https://sonarqube.home.internal`) の�
 ### エージェントの要件
 `Jenkinsfile` は `agent any` で、Linux ノード（Jenkins コントローラの組み込みノードなど）で実行します。MediaDeck 用の Windows エージェントは「ラベルが一致するジョブのみ」の設定のため、こちらのジョブは割り当てられません。
 
-- **.NET 11 SDK** と **.NET 10 ランタイム**（テストが net10.0 / net11.0 のマルチターゲットのため）
-  - 例（Ubuntu）: `dotnet-install.sh --channel 11.0` と `dotnet-install.sh --channel 10.0 --runtime dotnet`
+- **.NET SDK Support** プラグインで、.NET 10 SDK のツールを名前 `.NET10` で登録する（**Manage Jenkins > Tools > .NET SDK installations**）。`Jenkinsfile` は `withDotNet(sdk: '.NET10')` でこのツールを PATH に追加する
+  - .NET 10 SDK では net11.0 をビルドできないため、Jenkins では `-p:TestTargetFrameworks=net10.0` を付けて net10.0 だけでテストする（net11.0 のテストは GitHub Actions で実行している）
+  - 名前を変える場合は `Jenkinsfile` の `withDotNet(sdk: '.NET10')` を合わせて変更する
 - **Git**
 - **Java は不要**です。`dotnet-sonarscanner` 12 系は、スキャナー用の JRE を SonarQube サーバーから自動で取得します。
 
@@ -78,6 +79,8 @@ export SONAR_TOKEN="<あなたのSonarQubeトークン>"
 
 dotnet tool restore
 dotnet restore AutoDiAttributes.slnx
+
+# .NET 11 SDK がない場合は、restore / build / test に -p:TestTargetFrameworks=net10.0 を付ける
 
 dotnet tool run dotnet-sonarscanner begin \
   /k:"xm-i_AutoDiAttributes" \
