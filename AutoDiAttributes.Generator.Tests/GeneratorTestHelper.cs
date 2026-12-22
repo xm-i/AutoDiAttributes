@@ -34,6 +34,17 @@ internal sealed record GeneratorResult(GeneratorDriver Driver, Compilation Input
 	}
 
 	/// <summary>
+	/// 生成ファイル（<c>*.g.cs</c>）の中で発生した、警告以上のコンパイラー診断を取得します。
+	/// </summary>
+	public ImmutableArray<Diagnostic> GeneratedFileDiagnostics {
+		get {
+			return [.. this.OutputCompilation.GetDiagnostics()
+				.Where(d => d.Severity >= DiagnosticSeverity.Warning)
+				.Where(d => d.Location.SourceTree?.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) == true)];
+		}
+	}
+
+	/// <summary>
 	/// 生成コードから DI 登録の行だけを、前後の空白を除いて取得します。
 	/// </summary>
 	public ImmutableArray<string> RegistrationLines {
@@ -66,12 +77,21 @@ internal static class GeneratorTestHelper {
 	/// <param name="source">テスト対象のソースコード。</param>
 	/// <param name="assemblyName">コンパイルのアセンブリ名。</param>
 	/// <param name="referenceDependencyInjection">DI ライブラリを参照するかどうか。</param>
+	/// <param name="parseOptions">構文解析のオプション（言語バージョンなど）。</param>
+	/// <param name="compilationOptions">コンパイルのオプション（警告レベルなど）。</param>
 	/// <param name="additionalSources">追加のソースコード。</param>
 	/// <returns>実行結果。</returns>
-	public static GeneratorResult Run(string source, string assemblyName = "TestAssembly", bool referenceDependencyInjection = true, params string[] additionalSources) {
-		var compilation = CreateCompilation([source, .. additionalSources], assemblyName, referenceDependencyInjection);
+	public static GeneratorResult Run(
+		string source,
+		string? assemblyName = "TestAssembly",
+		bool referenceDependencyInjection = true,
+		CSharpParseOptions? parseOptions = null,
+		CSharpCompilationOptions? compilationOptions = null,
+		params string[] additionalSources) {
+		var compilation = CreateCompilation([source, .. additionalSources], assemblyName, referenceDependencyInjection, parseOptions, compilationOptions);
 		GeneratorDriver driver = CSharpGeneratorDriver.Create(
 			[new DIRegistrationGenerator().AsSourceGenerator()],
+			parseOptions: parseOptions,
 			driverOptions: new GeneratorDriverOptions(IncrementalGeneratorOutputKind.None, trackIncrementalGeneratorSteps: true));
 		driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var diagnostics);
 		return new(driver, compilation, outputCompilation, diagnostics);
@@ -83,8 +103,15 @@ internal static class GeneratorTestHelper {
 	/// <param name="sources">ソースコード。</param>
 	/// <param name="assemblyName">アセンブリ名。</param>
 	/// <param name="referenceDependencyInjection">DI ライブラリを参照するかどうか。</param>
+	/// <param name="parseOptions">構文解析のオプション。</param>
+	/// <param name="compilationOptions">コンパイルのオプション。</param>
 	/// <returns>コンパイル。</returns>
-	public static CSharpCompilation CreateCompilation(IEnumerable<string> sources, string assemblyName = "TestAssembly", bool referenceDependencyInjection = true) {
+	public static CSharpCompilation CreateCompilation(
+		IEnumerable<string> sources,
+		string? assemblyName = "TestAssembly",
+		bool referenceDependencyInjection = true,
+		CSharpParseOptions? parseOptions = null,
+		CSharpCompilationOptions? compilationOptions = null) {
 		var references = referenceDependencyInjection
 			? BaseReferences.AddRange(
 				MetadataReference.CreateFromFile(typeof(IServiceCollection).Assembly.Location),
@@ -92,9 +119,9 @@ internal static class GeneratorTestHelper {
 			: BaseReferences;
 		return CSharpCompilation.Create(
 			assemblyName,
-			sources.Select(s => CSharpSyntaxTree.ParseText(s, path: $"{Guid.NewGuid():N}.cs")),
+			sources.Select(s => CSharpSyntaxTree.ParseText(s, parseOptions, path: $"{Guid.NewGuid():N}.cs")),
 			references,
-			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+			compilationOptions ?? new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 	}
 
 	/// <summary>
