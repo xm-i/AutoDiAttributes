@@ -177,4 +177,194 @@ public class DiagnosticTests {
 		result.GeneratedCode.ShouldBeNull();
 		result.CompilationErrors.ShouldBeEmpty();
 	}
+
+	/// <summary>
+	/// 範囲外のライフタイムが、境界の値も含めて ADI002 になり、メッセージに値が入ることを検証します。
+	/// </summary>
+	/// <param name="value">ライフタイムの値。</param>
+	[Theory]
+	[InlineData("-1")]
+	[InlineData("3")]
+	[InlineData("2147483647")]
+	[InlineData("-2147483648")]
+	public void ShouldReportADI002_WhenLifetimeIsOutOfRange(string value) {
+		ShouldReportOnly($$"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject((InjectServiceLifetime)({{value}}))]
+			public class TestService {}
+			""", "ADI002").GetMessage().ShouldContain($"'{value}'");
+	}
+
+	/// <summary>
+	/// 列挙型・デリゲート・多次元配列・<see langword="null"/> をサービス型に指定した場合に ADI005 が報告されることを検証します。
+	/// </summary>
+	/// <param name="argument">サービス型の引数。</param>
+	[Theory]
+	[InlineData("typeof(System.DayOfWeek)")]
+	[InlineData("typeof(System.Action)")]
+	[InlineData("typeof(string[,])")]
+	[InlineData("typeof(void)")]
+	[InlineData("typeof(System.Span<int>)")]
+	[InlineData("null")]
+	public void ShouldReportADI005_WhenServiceTypeIsNotClassOrInterface(string argument) {
+		ShouldReportOnly($$"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped, {{argument}})]
+			public class TestService {}
+			""", "ADI005");
+	}
+
+	/// <summary>
+	/// abstract な record や、abstract クラスの partial 宣言でも ADI003 が属性の位置に報告されることを検証します。
+	/// </summary>
+	[Fact]
+	public void ShouldReportADI003_ForAbstractRecordAndPartialClass() {
+		ShouldReportOnly("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public abstract partial record TestService;
+			[Inject(InjectServiceLifetime.Scoped)]
+			partial record TestService;
+			""", "ADI003").Location.GetLineSpan().StartLinePosition.Line.ShouldBe(3);
+	}
+
+	/// <summary>
+	/// 型そのものに問題がある場合、属性が複数あっても診断は 1 件だけであることを検証します。
+	/// </summary>
+	[Fact]
+	public void ShouldReportTypeErrorOnce_WhenTypeHasMultipleAttributes() {
+		ShouldReportOnly("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)]
+			[Inject((InjectServiceLifetime)99)]
+			public abstract class TestService {}
+			""", "ADI003");
+	}
+
+	/// <summary>
+	/// 問題のある属性が複数ある場合、それぞれの位置に診断が報告されることを検証します。
+	/// </summary>
+	[Fact]
+	public void ShouldReportEachAttributeError_AtItsOwnLocation() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IA {}
+			[Inject((InjectServiceLifetime)99)]
+			[Inject(InjectServiceLifetime.Scoped, typeof(int))]
+			[Inject(InjectServiceLifetime.Scoped, typeof(IA))]
+			public class TestService {}
+			""");
+
+		result.GeneratorDiagnostics.Select(d => (d.Id, d.Location.GetLineSpan().StartLinePosition.Line))
+			.ShouldBe([("ADI002", 3), ("ADI005", 4), ("ADI001", 5)], ignoreOrder: true);
+	}
+
+	/// <summary>
+	/// ユーザー定義の暗黙変換があるだけの型は、実装しているとみなさず ADI001 になることを検証します。
+	/// </summary>
+	[Fact]
+	public void ShouldReportADI001_WhenOnlyUserDefinedConversionExists() {
+		ShouldReportOnly("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public class Other {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(Other))]
+			public class TestService { public static implicit operator Other(TestService s) => new(); }
+			""", "ADI001");
+	}
+
+	/// <summary>
+	/// 属性の引数や対象が誤っていてコンパイラーがエラーを出す場合、ジェネレーターは重ねて報告せず、例外も出さないことを検証します。
+	/// </summary>
+	/// <param name="declaration">型の宣言。</param>
+	[Theory]
+	[InlineData("[Inject] public class TestService {}")]
+	[InlineData("[Inject(\"Scoped\")] public class TestService {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Missing)] public class TestService {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped)] public struct TestService {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped)] public record struct TestService;")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped)] public interface ITestService {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped)] public class")]
+	public void ShouldLeaveErrorToCompiler_WhenCodeIsInvalid(string declaration) {
+		var result = GeneratorTestHelper.Run($"using AutoDiAttributes; namespace TestNamespace; {declaration}");
+
+		result.Driver.GetRunResult().Results.Single().Exception.ShouldBeNull();
+		result.GeneratorDiagnostics.ShouldBeEmpty();
+		result.CompilationErrors.ShouldNotBeEmpty();
+	}
+
+	/// <summary>
+	/// DI ライブラリを参照していなくても、属性の誤りは個別の診断として報告されることを検証します。
+	/// </summary>
+	[Fact]
+	public void ShouldReportUsageError_WhenDependencyInjectionIsNotReferenced() {
+		var result = GeneratorTestHelper.Run(
+			"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped)] public abstract class TestService {}
+			""",
+			referenceDependencyInjection: false);
+
+		result.GeneratorDiagnostics.ShouldHaveSingleItem().Id.ShouldBe("ADI003");
+		result.GeneratedCode.ShouldBeNull();
+	}
+
+	/// <summary>
+	/// 現在の挙動: 生成コードからアクセスできないサービス型は診断されず、生成コードがコンパイルエラーになります。
+	/// </summary>
+	/// <param name="declaration">型の宣言。</param>
+	[Theory]
+	[InlineData("public class Outer { private interface IService {} [Inject(InjectServiceLifetime.Scoped, typeof(IService))] internal class Service : IService {} }")]
+	[InlineData("public class Outer { protected interface IService {} [Inject(InjectServiceLifetime.Scoped, typeof(IService))] internal class Service : IService {} }")]
+	[InlineData("file interface IService {} [Inject(InjectServiceLifetime.Scoped, typeof(IService))] internal class Service : IService {}")]
+	[InlineData("public class Outer { private class Entity {} [Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Entity>))] internal class Service : IRepository<Entity> {} }")]
+	[InlineData("public class Outer { private class Entity {} [Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Entity[]>))] internal class Service : IRepository<Entity[]> {} }")]
+	[InlineData("file class Entity {} [Inject(InjectServiceLifetime.Scoped, typeof(IRepository<IRepository<Entity>[]>))] internal class Service : IRepository<IRepository<Entity>[]> {}")]
+	[InlineData("public class Outer { private interface IService<T> {} [Inject(InjectServiceLifetime.Scoped, typeof(IService<>))] internal class Service<T> : IService<T> {} }")]
+	public void ShouldGenerateBrokenCode_WhenServiceTypeIsInaccessible(string declaration) {
+		var result = GeneratorTestHelper.Run($$"""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IRepository<T> {}
+			{{declaration}}
+			""");
+
+		result.GeneratorDiagnostics.ShouldBeEmpty();
+		result.GeneratedFileDiagnostics.ShouldNotBeEmpty();
+	}
+
+	/// <summary>
+	/// 現在の挙動: 存在しない型をサービス型に指定すると、コンパイラーのエラーに加えて ADI005 が報告されます。
+	/// </summary>
+	[Fact]
+	public void ShouldReportADI005_WhenServiceTypeDoesNotExist() {
+		ShouldReportOnly("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			[Inject(InjectServiceLifetime.Scoped, typeof(IMissing))]
+			public class TestService {}
+			""", "ADI005");
+	}
+
+	/// <summary>
+	/// 現在の挙動: サービス型の型引数が存在しない場合、生成コードの中にもコンパイルエラーが出ます。
+	/// </summary>
+	[Fact]
+	public void ShouldGenerateBrokenCode_WhenTypeArgumentDoesNotExist() {
+		var result = GeneratorTestHelper.Run("""
+			using AutoDiAttributes;
+			namespace TestNamespace;
+			public interface IRepository<T> {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Missing>))]
+			public class TestService : IRepository<Missing> {}
+			""");
+
+		result.GeneratorDiagnostics.ShouldBeEmpty();
+		result.GeneratedFileDiagnostics.ShouldNotBeEmpty();
+	}
 }
