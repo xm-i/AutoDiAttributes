@@ -225,17 +225,15 @@ public class RegistrationEdgeCaseTests {
 	}
 
 	/// <summary>
-	/// 現在の挙動: 変性やタプル要素名の違いで変換できるサービス型も、実装していないものとして ADI001 になります。
+	/// 変性やタプル要素名の違いによって変換できるサービス型も、登録できることを検証します。
 	/// </summary>
 	/// <param name="declarations">型の宣言。</param>
+	/// <param name="expected">期待する登録行（<see cref="Ext"/> を除いた部分）。</param>
 	[Theory]
-	[InlineData("public class Animal {} public class Dog : Animal {} public interface IHandler<in T> {} [Inject(InjectServiceLifetime.Scoped, typeof(IHandler<Dog>))] public class Handler : IHandler<Animal> {}")]
-	[InlineData("public interface ISource<out T> {} [Inject(InjectServiceLifetime.Scoped, typeof(ISource<object>))] public class Source : ISource<string> {}")]
-	[InlineData("public interface IStore<T> {} [Inject(InjectServiceLifetime.Scoped, typeof(IStore<(int, int)>))] public class Store : IStore<(int X, int Y)> {}")]
-	public void ShouldReportADI001_WhenServiceTypeIsConvertibleByVarianceOrIdentity(string declarations) {
-		var result = GeneratorTestHelper.Run($"using AutoDiAttributes; namespace N; {declarations}");
-
-		result.GeneratorDiagnostics.ShouldHaveSingleItem().Id.ShouldBe("ADI001");
-		result.RegistrationLines.ShouldBeEmpty();
+	[InlineData("public class Animal {} public class Dog : Animal {} public interface IHandler<in T> {} [Inject(InjectServiceLifetime.Scoped, typeof(IHandler<Dog>))] public class Handler : IHandler<Animal> {}", "AddScoped<global::N.IHandler<global::N.Dog>, global::N.Handler>(services);")]
+	[InlineData("public interface ISource<out T> {} [Inject(InjectServiceLifetime.Scoped, typeof(ISource<object>))] public class Source : ISource<string> {}", "AddScoped<global::N.ISource<object>, global::N.Source>(services);")]
+	[InlineData("public interface IStore<T> {} [Inject(InjectServiceLifetime.Scoped, typeof(IStore<(int, int)>))] public class Store : IStore<(int X, int Y)> {}", "AddScoped<global::N.IStore<(int, int)>, global::N.Store>(services);")]
+	public void ShouldRegister_WhenServiceTypeIsConvertibleByVarianceOrIdentity(string declarations, string expected) {
+		ShouldRegister(declarations, expected);
 	}
 }

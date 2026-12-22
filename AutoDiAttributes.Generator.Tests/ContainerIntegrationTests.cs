@@ -159,18 +159,23 @@ public class ContainerIntegrationTests {
 	}
 
 	/// <summary>
-	/// 現在の挙動: ジェネリック型の内側にネストされたジェネリックなサービス型は、診断なしに登録され、コンテナの構築に失敗します。
+	/// 変性によって変換できるサービス型で登録し、実際に解決できることを検証します。
 	/// </summary>
 	[Fact]
-	public void OpenGenericNestedInGenericType_ShouldFailToBuildProvider() {
+	public void VariantServiceType_ShouldResolve() {
 		using var generated = GeneratedAssembly.Load("""
 			using AutoDiAttributes;
 			namespace TestNamespace;
-			public class Outer<T> { public interface IService<U> {} }
-			[Inject(InjectServiceLifetime.Scoped, typeof(Outer<>.IService<>))]
-			public class Service<T> : Outer<T>.IService<T> {}
+			public class Animal {}
+			public class Dog : Animal {}
+			public interface IHandler<in T> {}
+			[Inject(InjectServiceLifetime.Scoped, typeof(IHandler<Dog>))]
+			public class AnimalHandler : IHandler<Animal> {}
 			""");
+		using var provider = generated.Services.BuildServiceProvider(StrictOptions);
+		using var scope = provider.CreateScope();
+		var service = generated.GetType("TestNamespace.IHandler`1").MakeGenericType(generated.GetType("TestNamespace.Dog"));
 
-		Should.Throw<ArgumentException>(() => generated.Services.BuildServiceProvider());
+		scope.ServiceProvider.GetRequiredService(service).ShouldBeOfType(generated.GetType("TestNamespace.AnimalHandler"));
 	}
 }

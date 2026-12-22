@@ -117,6 +117,9 @@ public class DiagnosticTests {
 	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IMap<,>))] public class Map<TKey, TValue> : IMap<TValue, TKey> {}")]
 	// オープンジェネリックを実装していない
 	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<>))] public class Repository<T> {}")]
+	// ジェネリック型の内側にネストされたサービス型（実行時に型引数の個数が合わない）
+	[InlineData("public class Outer<T> { public interface IService<U> {} } [Inject(InjectServiceLifetime.Scoped, typeof(Outer<>.IService<>))] public class Service<T> : Outer<T>.IService<T> {}")]
+	[InlineData("public class Outer<T> { public interface IService<U> {} } [Inject(InjectServiceLifetime.Scoped, typeof(Outer<>.IService<>))] public class Service<T> : Outer<int>.IService<T> {}")]
 	// ジェネリック型の内側にネストされた型
 	[InlineData("public class Outer<T> { [Inject(InjectServiceLifetime.Scoped)] public class Inner {} }")]
 	public void ShouldReportADI006_WhenGenericTypesAreIncompatible(string declaration) {
@@ -315,7 +318,7 @@ public class DiagnosticTests {
 	}
 
 	/// <summary>
-	/// 現在の挙動: 生成コードからアクセスできないサービス型は診断されず、生成コードがコンパイルエラーになります。
+	/// サービス型やその型引数が生成コードからアクセスできない場合に ADI004 が報告されることを検証します。
 	/// </summary>
 	/// <param name="declaration">型の宣言。</param>
 	[Theory]
@@ -326,45 +329,30 @@ public class DiagnosticTests {
 	[InlineData("public class Outer { private class Entity {} [Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Entity[]>))] internal class Service : IRepository<Entity[]> {} }")]
 	[InlineData("file class Entity {} [Inject(InjectServiceLifetime.Scoped, typeof(IRepository<IRepository<Entity>[]>))] internal class Service : IRepository<IRepository<Entity>[]> {}")]
 	[InlineData("public class Outer { private interface IService<T> {} [Inject(InjectServiceLifetime.Scoped, typeof(IService<>))] internal class Service<T> : IService<T> {} }")]
-	public void ShouldGenerateBrokenCode_WhenServiceTypeIsInaccessible(string declaration) {
-		var result = GeneratorTestHelper.Run($$"""
+	public void ShouldReportADI004_WhenServiceTypeIsInaccessible(string declaration) {
+		ShouldReportOnly($$"""
 			using AutoDiAttributes;
 			namespace TestNamespace;
 			public interface IRepository<T> {}
 			{{declaration}}
-			""");
-
-		result.GeneratorDiagnostics.ShouldBeEmpty();
-		result.GeneratedFileDiagnostics.ShouldNotBeEmpty();
+			""", "ADI004");
 	}
 
 	/// <summary>
-	/// 現在の挙動: 存在しない型をサービス型に指定すると、コンパイラーのエラーに加えて ADI005 が報告されます。
+	/// サービス型やその型引数が存在しない場合、コンパイラーのエラーだけに任せ、診断も壊れた登録も出さないことを検証します。
 	/// </summary>
-	[Fact]
-	public void ShouldReportADI005_WhenServiceTypeDoesNotExist() {
-		ShouldReportOnly("""
-			using AutoDiAttributes;
-			namespace TestNamespace;
-			[Inject(InjectServiceLifetime.Scoped, typeof(IMissing))]
-			public class TestService {}
-			""", "ADI005");
-	}
-
-	/// <summary>
-	/// 現在の挙動: サービス型の型引数が存在しない場合、生成コードの中にもコンパイルエラーが出ます。
-	/// </summary>
-	[Fact]
-	public void ShouldGenerateBrokenCode_WhenTypeArgumentDoesNotExist() {
-		var result = GeneratorTestHelper.Run("""
-			using AutoDiAttributes;
-			namespace TestNamespace;
-			public interface IRepository<T> {}
-			[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Missing>))]
-			public class TestService : IRepository<Missing> {}
-			""");
+	/// <param name="declaration">型の宣言。</param>
+	[Theory]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IMissing))] public class TestService {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IMissing<>))] public class TestService<T> {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Missing>))] public class TestService : IRepository<Missing> {}")]
+	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<Missing[]>))] public class TestService : IRepository<Missing[]> {}")]
+	public void ShouldLeaveErrorToCompiler_WhenServiceTypeDoesNotExist(string declaration) {
+		var result = GeneratorTestHelper.Run($"using AutoDiAttributes; namespace TestNamespace; public interface IRepository<T> {{}} {declaration}");
 
 		result.GeneratorDiagnostics.ShouldBeEmpty();
-		result.GeneratedFileDiagnostics.ShouldNotBeEmpty();
+		result.RegistrationLines.ShouldBeEmpty();
+		result.CompilationErrors.ShouldNotBeEmpty();
+		result.GeneratedFileDiagnostics.ShouldBeEmpty();
 	}
 }
