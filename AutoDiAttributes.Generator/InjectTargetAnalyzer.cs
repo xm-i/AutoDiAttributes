@@ -221,12 +221,7 @@ internal static class InjectTargetAnalyzer {
 				return true;
 			}
 		}
-		foreach (var @interface in implType.AllInterfaces) {
-			if (Matches(@interface)) {
-				return true;
-			}
-		}
-		return false;
+		return implType.AllInterfaces.Any(Matches);
 	}
 
 	/// <summary>

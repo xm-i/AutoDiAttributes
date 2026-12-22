@@ -130,6 +130,21 @@ public class RegistrationEdgeCaseTests {
 	}
 
 	/// <summary>
+	/// 非ジェネリックなクラスの内側にあるオープンジェネリックは、サービス型・実装型のどちらにも使えることを検証します。
+	/// </summary>
+	[Fact]
+	public void ShouldRegisterOpenGeneric_WhenNestedInNonGenericClass() {
+		ShouldRegister(
+			"""
+			public class Outer {
+				public interface IRepository<T> {}
+				[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<>))] internal class Repository<T> : IRepository<T> {}
+			}
+			""",
+			"AddScoped(services, typeof(global::N.Outer.IRepository<>), typeof(global::N.Outer.Repository<>));");
+	}
+
+	/// <summary>
 	/// 型名や名前空間が C# のキーワードや日本語でも、コンパイルできる登録になることを検証します。
 	/// </summary>
 	[Fact]

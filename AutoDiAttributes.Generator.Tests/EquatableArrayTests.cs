@@ -76,6 +76,12 @@ public class EquatableArrayTests {
 		var array = Create("a", "b");
 
 		array.ToArray().ShouldBe(["a", "b"]);
-		((IEnumerable)array).Cast<string>().ShouldBe(["a", "b"]);
+
+		var enumerator = ((IEnumerable)array).GetEnumerator();
+		enumerator.MoveNext().ShouldBeTrue();
+		enumerator.Current.ShouldBe("a");
+		enumerator.MoveNext().ShouldBeTrue();
+		enumerator.Current.ShouldBe("b");
+		enumerator.MoveNext().ShouldBeFalse();
 	}
 }

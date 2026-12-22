@@ -115,6 +115,10 @@ public class DiagnosticTests {
 	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<int>))] public class Repository<T> : IRepository<int> {}")]
 	// 型パラメーターの順序が異なる
 	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IMap<,>))] public class Map<TKey, TValue> : IMap<TValue, TKey> {}")]
+	// 型パラメーターの個数が異なる
+	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<>))] public class Repository<T, TExtra> : IRepository<T> {}")]
+	// ジェネリックな実装型に非ジェネリックなサービス型を指定
+	[InlineData("public interface IService {} [Inject(InjectServiceLifetime.Scoped, typeof(IService))] public class Service<T> : IService {}")]
 	// オープンジェネリックを実装していない
 	[InlineData("[Inject(InjectServiceLifetime.Scoped, typeof(IRepository<>))] public class Repository<T> {}")]
 	// ジェネリック型の内側にネストされたサービス型（実行時に型引数の個数が合わない）
